@@ -1,0 +1,41 @@
+{
+  "start_data": {
+    "name": "SPICE Circuit Generator",
+    "code": "SCALE",
+    "owner": "User",
+    "stage": "Light Mode",
+    "lastUpdated": "Last active today"
+  },
+  "sidebar": [
+    {
+      "id": "rc",
+      "label": "RC Circuit Design",
+      "description": "Create a simple RC low-pass"
+    },
+    {
+      "id": "amp",
+      "label": "Amplifier Circuit",
+      "description": "Design an op-amp based amp"
+    },
+    {
+      "id": "power",
+      "label": "Power Supply SPICE",
+      "description": "Generate code for voltage"
+    },
+    {
+      "id": "osc",
+      "label": "LC Oscillator",
+      "description": "Build LC oscillator circuit"
+    },
+    {
+      "id": "bjt",
+      "label": "BJT Common Emitter",
+      "description": "Common emitter amplifier"
+    },
+    {
+      "id": "diode",
+      "label": "Diode Bridge Rectifier",
+      "description": "Full-wave rectifier circuit"
+    }
+  ]
+}

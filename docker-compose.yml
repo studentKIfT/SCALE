@@ -1,0 +1,231 @@
+services:
+
+
+  # PostgreSQL 
+
+  db:
+    image: postgres:16
+    container_name: scale-postgres
+    environment:
+      POSTGRES_DB:       ${POSTGRES_DB}
+      POSTGRES_USER:     ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - "${POSTGRES_PORT:-5434}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+
+  # Flyway — runs SQL migrations once at startup then exits
+
+  flyway:
+    image: flyway/flyway:10
+    depends_on:
+      db:
+        condition: service_healthy
+    command: -connectRetries=60 migrate
+    environment:
+      FLYWAY_URL:       jdbc:postgresql://db:5432/${POSTGRES_DB}
+      FLYWAY_USER:      ${POSTGRES_USER}
+      FLYWAY_PASSWORD:  ${POSTGRES_PASSWORD}
+      FLYWAY_LOCATIONS: filesystem:/flyway/sql
+    volumes:
+      - ./db/migrations:/flyway/sql:ro
+
+
+  # Backend — Flask / Gunicorn REST API
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: scale-backend
+    depends_on:
+      db:
+        condition: service_healthy
+      flyway:
+        condition: service_completed_successfully
+      ollama:
+        condition: service_started
+    environment:
+
+      DATABASE_URL:      postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      POSTGRES_DB:       ${POSTGRES_DB}
+      POSTGRES_USER:     ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_HOST:     db
+      POSTGRES_PORT:     5432
+
+
+      FLASK_ENV:        ${FLASK_ENV:-development}
+      FLASK_SECRET_KEY: ${FLASK_SECRET_KEY}
+      JWT_SECRET_KEY:   ${JWT_SECRET_KEY}
+
+
+      DEFAULT_ADMIN_USERNAME: ${DEFAULT_ADMIN_USERNAME}
+      DEFAULT_ADMIN_EMAIL:    ${DEFAULT_ADMIN_EMAIL}
+      DEFAULT_ADMIN_PASSWORD: ${DEFAULT_ADMIN_PASSWORD}
+
+
+      OPENAI_API_KEY:     ${OPENAI_API_KEY:-}
+      PERPLEXITY_API_KEY: ${PERPLEXITY_API_KEY:-}
+      ANTHROPIC_API_KEY:  ${ANTHROPIC_API_KEY:-}
+      GEMINI_API_KEY:     ${GEMINI_API_KEY:-}
+      OLLAMA_BASE_URL:    ${OLLAMA_BASE_URL:-http://ollama:11434}
+
+
+      MAIL_SERVER:         ${MAIL_SERVER:-smtp.gmail.com}
+      MAIL_PORT:           ${MAIL_PORT:-587}
+      MAIL_USE_TLS:        ${MAIL_USE_TLS:-true}
+      MAIL_USERNAME:       ${MAIL_USERNAME:-}
+      MAIL_PASSWORD:       ${MAIL_PASSWORD:-}
+      FRONTEND_URL:        ${FRONTEND_URL:-http://localhost}
+      RESET_PASSWORD_PATH: ${RESET_PASSWORD_PATH:-/auth/verify-reset-token}
+      VERIFY_EMAIL_PATH:   ${VERIFY_EMAIL_PATH:-/auth/verify-email}
+
+
+      CHROMA_PERSIST_DIR:   /data/chroma
+      CHUNK_SIZE:           ${CHUNK_SIZE:-1000}
+      OVERLAP:              ${OVERLAP:-150}
+      ANONYMIZED_TELEMETRY: ${ANONYMIZED_TELEMETRY:-false}
+
+      HF_TOKEN: ${HF_TOKEN:-}
+
+
+      ARTIFACTS_DIR: ${ARTIFACTS_DIR:-/data/artifacts}
+      KB_DIR:        ${KB_DIR:-/data/knowledgebase}
+
+      PYTHONPATH: /app/src:/app
+
+    ports:
+      - "5001:5000"   # direct backend access / Swagger UI
+    volumes:
+      - ./data/knowledgebase:/data/knowledgebase
+      - ./data/artifacts:/data/artifacts
+      - chroma_data:/data/chroma
+      # HuggingFace model cache — prevents re-downloading sentence-transformers
+      # on every container restart
+      - hf_cache:/root/.cache/huggingface
+      # Mount the project .env so the settings API can persist key changes
+      - ./.env:/app/.env:rw
+    restart: unless-stopped
+
+  # ===========================================================================
+  # Ollama — local LLM server (no API key required)
+  #
+  # On first start, ollama-pull downloads three models into the ollama_data
+  # volume (~12 GB total). Every subsequent start reuses the cached models.
+  #
+  #   qwen2.5-coder:7b  ~4.7 GB  — code-focused, default model
+  #   codegemma         ~5.0 GB  — Google's coding model
+  #   llama3.2          ~2.0 GB  — Meta general-purpose (3B)
+  #
+  # GPU (NVIDIA): uncomment the deploy block below and ensure the NVIDIA
+  # Container Toolkit is installed on the host.
+  # ===========================================================================
+  ollama:
+    image: ollama/ollama:latest
+    container_name: scale-ollama
+    tty: true
+    volumes:
+      - ollama_data:/root/.ollama
+    ports:
+      - "11434:11434"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/11434"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+    # deploy:                         # uncomment for NVIDIA GPU support
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+    restart: unless-stopped
+
+  # One-shot service: waits for Ollama to be healthy, then pulls all three
+  # models sequentially via the REST API.
+  # Alpine wget is used to avoid the ollama CLI TUI issue in non-TTY shells.
+  ollama-pull:
+    image: alpine:latest
+    depends_on:
+      ollama:
+        condition: service_healthy
+    command:
+      - sh
+      - -c
+      - |
+        pull() {
+          echo "Pulling $1 ..."
+          wget -q -O- \
+            --header='Content-Type: application/json' \
+            --post-data="{\"name\":\"$1\"}" \
+            http://ollama:11434/api/pull
+          echo ""
+          echo "$1 done."
+        }
+        pull qwen2.5-coder:7b
+        pull codegemma
+        pull llama3.2
+    restart: "no"
+
+
+  # Frontend — React SPA compiled by Vite, served by nginx
+
+  frontend:
+    build:
+      context: ./client
+      dockerfile: Dockerfile
+    container_name: scale-frontend
+    ports:
+      - "${FRONTEND_PORT:-80}:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+
+  # Guest-cleaner — periodic maintenance daemon
+  # Deletes anonymous sessions older than 24 h
+
+  guest-cleaner:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: scale-guest-cleaner
+    depends_on:
+      db:
+        condition: service_healthy
+      flyway:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL:      postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      POSTGRES_DB:       ${POSTGRES_DB}
+      POSTGRES_USER:     ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_HOST:     db
+      POSTGRES_PORT:     5432
+      PYTHONPATH:        /app/src:/app
+      ARTIFACTS_DIR:     ${ARTIFACTS_DIR:-/data/artifacts}
+      KB_DIR:            ${KB_DIR:-/data/knowledgebase}
+    volumes:
+      - ./data/knowledgebase:/data/knowledgebase
+      - ./data/artifacts:/data/artifacts
+    command: ["sh","-c","while true; do python -m orchestrator.maintenance.cleanup_guests --hours 24 --batch 200; python -m orchestrator.maintenance.cleanup_unactivated_users --hours 1 --batch 200; python -m orchestrator.maintenance.cleanup_reset_tokens --hours 1 --batch 500; sleep 3600; done"]
+    restart: unless-stopped
+
+# =============================================================================
+# Named volumes
+# =============================================================================
+volumes:
+  pgdata:       # PostgreSQL data
+  chroma_data:  # ChromaDB 
+  hf_cache:     # HuggingFace model cache 
+  ollama_data:  # Ollama model cache (qwen2.5-coder and any other pulled models)

@@ -1,0 +1,107 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+
+  # ---------------------------------------------------------------------------
+  # Unit + API tests — no Docker, no DB
+  # ---------------------------------------------------------------------------
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run unit and API tests
+        run: >-
+          pytest tests/llm_test tests/rag_test tests/validation_test
+          tests/visualization_test tests/api_test
+          --tb=short -q
+          --cov=src --cov-report=term-missing --cov-report=xml
+
+      - name: Upload coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-xml
+          path: coverage.xml
+
+  # ---------------------------------------------------------------------------
+  # Integration tests — testcontainers pulls a real PostgreSQL container.
+  #
+  # The ubuntu-latest runner has Docker available on the unix socket.
+  # We must explicitly point the Docker SDK at that socket and clear any
+  # TLS-related env vars the runner might have set, otherwise testcontainers
+  # raises TLSParameterError before it can start the Postgres container.
+  # ---------------------------------------------------------------------------
+  integration-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run integration tests
+        env:
+          DOCKER_HOST: unix:///var/run/docker.sock
+          DOCKER_TLS_VERIFY: ""
+          DOCKER_CERT_PATH: ""
+          TESTCONTAINERS_RYUK_DISABLED: "true"
+        run: pytest tests/integration --tb=short -q
+
+  # ---------------------------------------------------------------------------
+  # GUI tests (Playwright) — starts the full stack via docker-compose.e2e.yml,
+  # then runs Playwright inside the same Docker network as a one-shot container.
+  #
+  # The pre-built registry images are NOT available on GitHub Actions, so we
+  # build the images locally first, tag them to match what docker-compose.e2e.yml
+  # expects, then run the stack.
+  # ---------------------------------------------------------------------------
+  gui-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build backend image
+        run: |
+          docker build -t ghcr.io/${{ github.repository }}/backend:${{ github.sha }} .
+          echo "CI_REGISTRY_IMAGE=ghcr.io/${{ github.repository }}" >> $GITHUB_ENV
+          echo "CI_COMMIT_SHORT_SHA=${{ github.sha }}" >> $GITHUB_ENV
+
+      - name: Build frontend image
+        run: |
+          docker build -t ghcr.io/${{ github.repository }}/frontend:${{ github.sha }} ./client
+
+      - name: Run GUI tests via docker-compose.e2e.yml
+        env:
+          CI_REGISTRY_IMAGE: ghcr.io/${{ github.repository }}
+          CI_COMMIT_SHORT_SHA: ${{ github.sha }}
+        run: |
+          docker compose -f docker-compose.e2e.yml run --rm playwright
+
+      - name: Tear down
+        if: always()
+        run: docker compose -f docker-compose.e2e.yml down -v --remove-orphans 2>/dev/null || true
+
+      - name: Upload Playwright report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 7

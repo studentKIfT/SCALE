@@ -1,0 +1,46 @@
+# =============================================================================
+# .dockerignore — project root build context (used by Dockerfile)
+# =============================================================================
+
+# Version control
+.git
+.gitignore
+
+# Python bytecode and caches
+**/__pycache__
+**/*.pyc
+**/*.pyo
+**/*.pyd
+.pytest_cache
+.mypy_cache
+
+# Node.js packages
+# (client deps are not needed in the backend image)
+client/node_modules
+# Visualization node_modules are installed inside Docker during build (step 3
+# of the Dockerfile).  Excluding them here keeps the build context small and
+# prevents the host copy from overwriting the in-container install.
+src/visualization/node_modules
+
+# Runtime / generated data (mounted as volumes at runtime)
+chroma_data
+data/artifacts
+
+# Environment secrets — never bake the real .env into an image
+.env
+# .env.example is safe to include (no real secrets)
+
+# IDE and editor artefacts
+.vscode
+.idea
+*.swp
+*.swo
+
+# OS artefacts
+.DS_Store
+Thumbs.db
+
+# Test files
+tests
+*.log
+*.tmp

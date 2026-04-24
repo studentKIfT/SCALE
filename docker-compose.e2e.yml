@@ -1,0 +1,131 @@
+# =============================================================================
+# SCALE — E2E compose file (CI only)
+#
+# Standalone (not an override): uses pre-built registry images for backend and
+# frontend, skips Ollama and auxiliary services, and runs Playwright tests
+# as a one-shot container inside the same Docker network.
+#
+# Required environment variables (set in the CI job):
+#   CI_REGISTRY_IMAGE   — e.g. registry.example.com/group/scale
+#   CI_COMMIT_SHORT_SHA — short commit hash used to tag images in the build stage
+# =============================================================================
+
+services:
+
+  # ---------------------------------------------------------------------------
+  # PostgreSQL
+  # ---------------------------------------------------------------------------
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB:       scale_e2e
+      POSTGRES_USER:     postgres
+      POSTGRES_PASSWORD: postgres
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d scale_e2e"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ---------------------------------------------------------------------------
+  # Flyway — applies SQL migrations once then exits
+  # ---------------------------------------------------------------------------
+  flyway:
+    image: flyway/flyway:10
+    depends_on:
+      db:
+        condition: service_healthy
+    command: -connectRetries=60 migrate
+    environment:
+      FLYWAY_URL:       jdbc:postgresql://db:5432/scale_e2e
+      FLYWAY_USER:      postgres
+      FLYWAY_PASSWORD:  postgres
+      FLYWAY_LOCATIONS: filesystem:/flyway/sql
+    volumes:
+      - ./db/migrations:/flyway/sql:ro
+
+  # ---------------------------------------------------------------------------
+  # Backend — pre-built registry image
+  # ---------------------------------------------------------------------------
+  backend:
+    image: ${CI_REGISTRY_IMAGE}/backend:${CI_COMMIT_SHORT_SHA}
+    depends_on:
+      db:
+        condition: service_healthy
+      flyway:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL:      postgresql+psycopg2://postgres:postgres@db:5432/scale_e2e
+      POSTGRES_DB:       scale_e2e
+      POSTGRES_USER:     postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_HOST:     db
+      POSTGRES_PORT:     "5432"
+
+      FLASK_ENV:        testing
+      FLASK_SECRET_KEY: "ci-e2e-flask-secret-key-at-least-32-bytes!!"
+      JWT_SECRET_KEY:   "ci-e2e-jwt-secret-key-at-least-32-bytes!!!!!"
+
+      DEFAULT_ADMIN_USERNAME: admin
+      DEFAULT_ADMIN_EMAIL:    admin@ci.local
+      DEFAULT_ADMIN_PASSWORD: Admin1234!
+
+      MAIL_USERNAME: ""
+      MAIL_PASSWORD: ""
+      FRONTEND_URL:        http://localhost
+      RESET_PASSWORD_PATH: /auth/verify-reset-token
+      VERIFY_EMAIL_PATH:   /auth/verify-email
+
+      # No Ollama in E2E — LLM-dependent tests should mock or skip
+      OLLAMA_BASE_URL: ""
+
+      ARTIFACTS_DIR:        /data/artifacts
+      KB_DIR:               /data/knowledgebase
+      CHROMA_PERSIST_DIR:   /data/chroma
+      CHUNK_SIZE:           "1000"
+      OVERLAP:              "150"
+      ANONYMIZED_TELEMETRY: "false"
+      PYTHONPATH:           /app/src:/app
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:5000/api/ || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  # ---------------------------------------------------------------------------
+  # Frontend — pre-built registry image (nginx + React SPA)
+  # nginx proxies /auth /sessions /users /kb /files /api /admin → backend:5000
+  # ---------------------------------------------------------------------------
+  frontend:
+    image: ${CI_REGISTRY_IMAGE}/frontend:${CI_COMMIT_SHORT_SHA}
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost/ | grep -q '<div id=\"root\">' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  # ---------------------------------------------------------------------------
+  # Playwright — runs E2E tests against the frontend then exits
+  # ---------------------------------------------------------------------------
+  playwright:
+    image: mcr.microsoft.com/playwright:v1.50.0-noble
+    depends_on:
+      frontend:
+        condition: service_healthy
+    volumes:
+      - ./tests/gui:/app/tests/gui:ro
+      - ./playwright.config.ts:/app/playwright.config.ts:ro
+      - ./package.json:/app/package.json:ro
+      - ./package-lock.json:/app/package-lock.json:ro
+      - ./playwright-report:/app/playwright-report
+      - ./test-results:/app/test-results
+    working_dir: /app
+    environment:
+      # Override baseURL so tests hit the frontend service, not localhost
+      BASE_URL: http://frontend
+    command: >
+      sh -c "npm ci --prefer-offline &&
+             npx playwright test --base-url http://frontend --reporter=html"

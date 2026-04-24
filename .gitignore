@@ -1,0 +1,36 @@
+# Python cache
+**/__pycache__/
+*.pyc
+*.pyo
+
+# Virtual environments
+venv/
+
+# Local Chroma persistence
+chroma_data/
+
+# macOS
+.DS_Store
+
+.vscode/
+.idea/
+src/visualization/ELK/
+ScaleTest.py
+data/artifacts/*
+
+node_modules/
+out/
+Tests.py
+mosfet_probe.py
+src/validation/SpiceCode.py
+.env
+ScaleTest.py
+test.py
+testOLLAMA.py
+.idea/
+.DS_Store
+.venv/
+orchestrator/.venv/
+token_generator.py
+.coverage
+tmp_rag_large_doc_test/

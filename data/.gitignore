@@ -1,0 +1,7 @@
+# Ignore all file contents inside these folders but keep the folders tracked
+artifacts/*
+!artifacts/.gitkeep
+
+knowledgebase/*
+!knowledgebase/.gitkeep
+!knowledgebase/ngspice-45-manual.pdf
